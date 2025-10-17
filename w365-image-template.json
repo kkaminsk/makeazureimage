@@ -1,0 +1,231 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "imageTemplateName": {
+            "type": "string",
+            "metadata": {
+                "description": "Name of the image template"
+            }
+        },
+        "api-version": {
+            "type": "string",
+            "defaultValue": "2022-07-01",
+            "metadata": {
+                "description": "API version for Image Builder"
+            }
+        },
+        "location": {
+            "type": "string",
+            "metadata": {
+                "description": "Azure region for the image template"
+            }
+        },
+        "managedIdentity": {
+            "type": "string",
+            "metadata": {
+                "description": "Resource ID of the user-assigned managed identity"
+            }
+        },
+        "subscriptionID": {
+            "type": "string",
+            "metadata": {
+                "description": "Subscription ID"
+            }
+        },
+        "galleryResourceGroup": {
+            "type": "string",
+            "metadata": {
+                "description": "Resource group containing the compute gallery"
+            }
+        },
+        "galleryName": {
+            "type": "string",
+            "metadata": {
+                "description": "Name of the Azure Compute Gallery"
+            }
+        },
+        "imageDefinitionName": {
+            "type": "string",
+            "metadata": {
+                "description": "Name of the image definition"
+            }
+        },
+        "subnetId": {
+            "type": "string",
+            "metadata": {
+                "description": "Resource ID of the subnet for the build VM"
+            }
+        },
+        "buildDate": {
+            "type": "string",
+            "defaultValue": "[utcNow('yyyy-MM-dd-HH-mm')]",
+            "metadata": {
+                "description": "Build date timestamp"
+            }
+        }
+    },
+    "variables": {
+        "galleryImageId": "[concat('/subscriptions/', parameters('subscriptionID'), '/resourceGroups/', parameters('galleryResourceGroup'), '/providers/Microsoft.Compute/galleries/', parameters('galleryName'), '/images/', parameters('imageDefinitionName'))]"
+    },
+    "resources": [
+        {
+            "name": "[parameters('imageTemplateName')]",
+            "type": "Microsoft.VirtualMachineImages/imageTemplates",
+            "apiVersion": "[parameters('api-version')]",
+            "location": "[parameters('location')]",
+            "dependsOn": [],
+            "tags": {
+                "Purpose": "Windows 365 Custom Image",
+                "BaseOS": "Windows 11 24H2 Enterprise",
+                "CreatedBy": "Azure Image Builder"
+            },
+            "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                    "[parameters('managedIdentity')]": {}
+                }
+            },
+            "properties": {
+                "buildTimeoutInMinutes": 120,
+                "vmProfile": {
+                    "vmSize": "Standard_D4s_v3",
+                    "osDiskSizeGB": 128,
+                    "vnetConfig": {
+                        "subnetId": "[parameters('subnetId')]"
+                    }
+                },
+                "source": {
+                    "type": "PlatformImage",
+                    "publisher": "MicrosoftWindowsDesktop",
+                    "offer": "windows-11",
+                    "sku": "win11-24h2-ent",
+                    "version": "latest"
+                },
+                "customize": [
+                    {
+                        "type": "PowerShell",
+                        "name": "OptimizeOS",
+                        "inline": [
+                            "Write-Host '=== Starting OS Optimization ==='",
+                            "# Disable unnecessary services",
+                            "Write-Host 'Configuring Windows services...'",
+                            "Set-Service -Name 'DiagTrack' -StartupType Disabled -ErrorAction SilentlyContinue",
+                            "Set-Service -Name 'dmwappushservice' -StartupType Disabled -ErrorAction SilentlyContinue",
+                            "# Configure power settings for virtual environment",
+                            "Write-Host 'Configuring power settings...'",
+                            "powercfg /change standby-timeout-ac 0",
+                            "powercfg /change monitor-timeout-ac 30",
+                            "Write-Host 'OS optimization complete'"
+                        ]
+                    },
+                    {
+                        "type": "PowerShell",
+                        "name": "InstallCoreApplications",
+                        "inline": [
+                            "Write-Host '=== Installing Core Applications ==='",
+                            "# Ensure winget is available",
+                            "Write-Host 'Checking winget availability...'",
+                            "$winget = Get-Command winget -ErrorAction SilentlyContinue",
+                            "if (-not $winget) {",
+                            "    Write-Host 'Installing winget...'",
+                            "    # Winget should be available in Windows 11 AVD images",
+                            "    Write-Error 'Winget not found'",
+                            "    exit 1",
+                            "}",
+                            "# Install Visual Studio Code",
+                            "Write-Host 'Installing Visual Studio Code...'",
+                            "winget install --id=Microsoft.VisualStudioCode -e --silent --accept-package-agreements --accept-source-agreements",
+                            "# Install 7-Zip",
+                            "Write-Host 'Installing 7-Zip...'",
+                            "winget install --id=7zip.7zip -e --silent --accept-package-agreements --accept-source-agreements",
+                            "# Install Google Chrome",
+                            "Write-Host 'Installing Google Chrome...'",
+                            "winget install --id=Google.Chrome -e --silent --accept-package-agreements --accept-source-agreements",
+                            "# Install Adobe Acrobat Reader",
+                            "Write-Host 'Installing Adobe Acrobat Reader...'",
+                            "winget install --id=Adobe.Acrobat.Reader.64-bit -e --silent --accept-package-agreements --accept-source-agreements",
+                            "Write-Host 'Application installations complete'"
+                        ]
+                    },
+                    {
+                        "type": "WindowsRestart",
+                        "restartCheckCommand": "write-host 'Restarting after application installations'",
+                        "restartTimeout": "10m"
+                    },
+                    {
+                        "type": "PowerShell",
+                        "name": "ConfigureWindowsSettings",
+                        "inline": [
+                            "Write-Host '=== Configuring Windows Settings ==='",
+                            "# Set timezone to Eastern",
+                            "Write-Host 'Setting timezone...'",
+                            "Set-TimeZone -Id 'Eastern Standard Time'",
+                            "# Configure Windows Explorer settings",
+                            "Write-Host 'Configuring Explorer settings...'",
+                            "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'HideFileExt' -Value 0 -Type DWord -ErrorAction SilentlyContinue",
+                            "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'Hidden' -Value 1 -Type DWord -ErrorAction SilentlyContinue",
+                            "# Disable Windows tips and suggestions",
+                            "Write-Host 'Disabling tips and suggestions...'",
+                            "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager' -Force -ErrorAction SilentlyContinue | Out-Null",
+                            "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager' -Name 'SubscribedContent-338389Enabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue",
+                            "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager' -Name 'SystemPaneSuggestionsEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue",
+                            "Write-Host 'Windows settings configured'"
+                        ]
+                    },
+                    {
+                        "type": "WindowsUpdate",
+                        "searchCriteria": "IsInstalled=0",
+                        "filters": [
+                            "exclude:$_.Title -like '*Preview*'",
+                            "include:$true"
+                        ],
+                        "updateLimit": 50
+                    },
+                    {
+                        "type": "WindowsRestart",
+                        "restartCheckCommand": "write-host 'Restarting after Windows Updates'",
+                        "restartTimeout": "10m"
+                    },
+                    {
+                        "type": "PowerShell",
+                        "name": "FinalCleanup",
+                        "inline": [
+                            "Write-Host '=== Performing Final Cleanup ==='",
+                            "# Clear temporary files",
+                            "Write-Host 'Cleaning temporary files...'",
+                            "Remove-Item -Path $env:TEMP\\* -Recurse -Force -ErrorAction SilentlyContinue",
+                            "Remove-Item -Path 'C:\\Windows\\Temp\\*' -Recurse -Force -ErrorAction SilentlyContinue",
+                            "# Clear event logs",
+                            "Write-Host 'Clearing event logs...'",
+                            "wevtutil el | ForEach-Object { wevtutil cl $_ }",
+                            "Write-Host 'Image customization complete!'"
+                        ]
+                    }
+                ],
+                "distribute": [
+                    {
+                        "type": "SharedImage",
+                        "galleryImageId": "[variables('galleryImageId')]",
+                        "runOutputName": "[concat('w365_custom_win11_', parameters('imageDefinitionName'))]",
+                        "artifactTags": {
+                            "source": "AzureImageBuilder",
+                            "baseOS": "Windows11-24H2-Enterprise",
+                            "buildDate": "[parameters('buildDate')]"
+                        },
+                        "replicationRegions": [
+                            "[parameters('location')]"
+                        ],
+                        "storageAccountType": "Standard_LRS"
+                    }
+                ]
+            }
+        }
+    ],
+    "outputs": {
+        "imageTemplateName": {
+            "type": "string",
+            "value": "[parameters('imageTemplateName')]"
+        }
+    }
+}
